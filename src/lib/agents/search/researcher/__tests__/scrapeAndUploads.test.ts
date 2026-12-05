@@ -165,6 +165,32 @@ describe('scrape_url', () => {
     expect(names).toContain('evidence');
   });
 
+  it("chunks the scraper's articleHtml instead of parsing the page again", async () => {
+    // The article differs from the page on purpose: passages that come from
+    // it prove chunkDocument used the scraper's Readability output.
+    const articleHtml = `<h2>Feeding</h2><p>${'The cat eats wet food at dawn. '.repeat(30)}</p>`;
+    scrape.mockResolvedValue({
+      title: 'Pets page',
+      content: '',
+      html: page,
+      articleHtml,
+      text: 'x'.repeat(2000),
+      fetchedAt: '2026-11-01T00:00:00.000Z',
+    });
+    const { config } = makeConfig();
+
+    const out = await scrapeURLAction.execute(
+      { urls: ['https://pets.test/page'] },
+      config,
+    );
+    if (out.type !== 'search_results') throw new Error('wrong output');
+
+    expect(out.results.length).toBeGreaterThan(0);
+    out.results.forEach((c) =>
+      expect(c.metadata.headingPath).toEqual(['Feeding']),
+    );
+  });
+
   it('returns a failed passage, outside the selection, for a page it could not read', async () => {
     scrape.mockImplementation(async (url: string) =>
       url.includes('ok.test')

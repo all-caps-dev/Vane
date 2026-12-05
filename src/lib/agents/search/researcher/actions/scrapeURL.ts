@@ -179,7 +179,11 @@ const scrapeURLAction: ResearchAction<typeof schema> = {
         if (!scraped.failed) {
           try {
             chunks = scraped.html
-              ? chunkDocument(scraped.html, { url })
+              ? chunkDocument(scraped.html, {
+                  url,
+                  // Reuse the scraper's Readability pass instead of a second one.
+                  articleHtml: scraped.articleHtml,
+                })
               : chunkText(scraped.text);
             // Readability found text but the walk found no blocks.
             if (chunks.length === 0 && scraped.text)
