@@ -1,6 +1,6 @@
 // TypeScript: purpose-tagged web queries (M3). Schema, cleanup of what the model sent, and the SearXNG time range for a freshness.
 import z from 'zod';
-import type { SearxngSearchOptions } from '@/lib/searxng';
+import type { SearxngSearchOptions, SearxngSearchResult } from '@/lib/searxng';
 import type { Freshness } from '../../../types';
 
 /* Why a query is run. Each query in one web_search call should aim at a
@@ -100,48 +100,64 @@ export const timeRangeFor = (
   return undefined;
 };
 
-/* What addOfficialDocsVariant did, for the 'search.variant' trace event. */
-export type QueryVariant = {
-  from: string;
-  query?: string;
-  domain?: string;
-  skipped?: 'no_domain' | 'cap' | 'already_named';
-};
+export type QueryVariant =
+  | {
+      from: string;
+      query: string;
+      domain: string;
+      engines?: string[];
+      skipped?: never;
+    }
+  | {
+      from: string;
+      domain?: string;
+      skipped:
+        | 'no_domain'
+        | 'cap'
+        | 'already_named'
+        | 'already_scoped'
+        | 'original_failed';
+    };
 
-/*
-  For the first official_docs query, a second query with the vendor domain
-  guess appended as a plain word ("Proxmox VE 9 release notes proxmox.com").
-  Not a site: operator: SearXNG passes site: through, but only some engines
-  (Google, Bing, DuckDuckGo, Brave) honour it and the rest may return
-  nothing. The original query still runs. The variant only fits under the
-  per-call cap; it never pushes a planned query out.
-*/
-export const addOfficialDocsVariant = (
-  planned: PlannedQuery[],
+// SearXNG passes site: to the underlying engine. Target only engines known
+// to support it that actually contributed to this instance's original query.
+const SITE_ENGINES = new Set(['google', 'bing', 'duckduckgo', 'brave']);
+
+export const planOfficialDocsVariant = (
+  from: string,
   domain: string | undefined,
-  max: number = MAX_QUERIES_PER_CALL,
-): { queries: PlannedQuery[]; variant?: QueryVariant } => {
-  const docs = planned.find((q) => q.purpose === 'official_docs');
-  if (!docs) return { queries: planned };
-  if (!domain)
-    return {
-      queries: planned,
-      variant: { from: docs.query, skipped: 'no_domain' },
-    };
-  if (docs.query.toLowerCase().includes(domain.toLowerCase()))
-    return {
-      queries: planned,
-      variant: { from: docs.query, domain, skipped: 'already_named' },
-    };
-  if (planned.length >= max)
-    return {
-      queries: planned,
-      variant: { from: docs.query, domain, skipped: 'cap' },
-    };
+  queries: string[],
+  max: number,
+  results: SearxngSearchResult[],
+): QueryVariant => {
+  if (!domain) return { from, skipped: 'no_domain' };
+  // A site: operator anywhere (also +site: or inside parentheses), or a
+  // SearXNG bang / engine selector, which SearXNG only reads at the start of
+  // the query (so "CSS !important" is not scoped).
+  if (/(?:^|[\s(])[-+]?site:/i.test(from) || /^\s*!\S/.test(from))
+    return { from, domain, skipped: 'already_scoped' };
+  if (from.toLowerCase().includes(domain.toLowerCase()))
+    return { from, domain, skipped: 'already_named' };
+  if (queries.length >= max) return { from, domain, skipped: 'cap' };
 
-  const query = `${docs.query} ${domain}`;
-  return {
-    queries: [...planned, { query, purpose: 'official_docs' }],
-    variant: { from: docs.query, query, domain },
-  };
+  const plain = `${from} ${domain}`;
+  const scoped = `${from} site:${domain}`;
+  const keys = queries.map(queryKey);
+  if (keys.includes(queryKey(plain)) || keys.includes(queryKey(scoped)))
+    return { from, domain, skipped: 'already_named' };
+
+  const engines = new Set<string>();
+  for (const result of results) {
+    // Read both fields: an empty engines array must not hide engine.
+    const names = [
+      ...(Array.isArray(result.engines) ? result.engines : []),
+      result.engine,
+    ];
+    for (const name of names) {
+      if (name && SITE_ENGINES.has(name)) engines.add(name);
+    }
+  }
+  return engines.size
+    ? { from, domain, query: scoped, engines: [...engines] }
+    : { from, domain, query: plain };
 };

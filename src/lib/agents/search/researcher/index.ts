@@ -341,16 +341,15 @@ class Researcher {
           researchMs: loopMs,
           // The same search path as web_search, on the same research block,
           // so the UI shows the 'searching' step.
-          search: ({ queries, searchConfig }) =>
+          search: (searchPlan) =>
             executeSearch({
               llm: input.config.llm,
               embedding: input.config.embedding,
               mode: input.config.mode,
-              queries,
+              ...searchPlan,
               researchBlock,
               session,
               question,
-              searchConfig,
               countsAsSearchCall: false,
               // Gap queries are web searches: the same source priors apply.
               sourceContext: {

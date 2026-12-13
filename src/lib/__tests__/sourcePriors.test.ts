@@ -87,6 +87,7 @@ describe('helpers', () => {
     expect(vendorDomainGuess(['Proxmox VE 9'])).toBe('proxmox.com');
     expect(vendorDomainGuess(['9.0', 'TrueNAS'])).toBe('truenas.com');
     expect(vendorDomainGuess(['2.1'])).toBeUndefined();
+    expect(vendorDomainGuess(['constructor', 'TrueNAS'])).toBe('truenas.com');
     expect(vendorDomainGuess([])).toBeUndefined();
   });
 });

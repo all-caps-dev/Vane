@@ -165,6 +165,29 @@ describe('scrape_url', () => {
     expect(names).toContain('evidence');
   });
 
+  it('selects a section from a plain-text URL within a one-passage budget', async () => {
+    const url = 'https://pets.test/guide.txt';
+    scrape.mockResolvedValue({
+      title: 'Pets guide',
+      text: '## Exercise\nDogs need walks.\n\n## Diet\nThe cat eats fish.',
+    });
+    settings.budget = 1;
+    const { config } = makeConfig();
+
+    const out = await scrapeURLAction.execute({ urls: [url] }, config);
+    if (out.type !== 'search_results') throw new Error('wrong output');
+
+    expect(out.results).toHaveLength(1);
+    expect(out.results[0]).toMatchObject({
+      content: 'Diet\nThe cat eats fish.',
+      metadata: {
+        sourceKind: 'full_page',
+        headingPath: ['Diet'],
+        chunkId: `${sourceIdFor(url)}:c1`,
+      },
+    });
+  });
+
   it("chunks the scraper's articleHtml instead of parsing the page again", async () => {
     // The article differs from the page on purpose: passages that come from
     // it prove chunkDocument used the scraper's Readability output.

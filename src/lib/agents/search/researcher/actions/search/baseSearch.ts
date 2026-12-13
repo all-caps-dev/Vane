@@ -13,7 +13,11 @@ import z from 'zod';
 import Scraper, { MIN_TEXT_CHARS } from '@/lib/scraper';
 import { splitText } from '@/lib/utils/splitText';
 import { normalizeUrl } from '@/lib/utils/normalizeUrl';
-import { MAX_QUERIES_PER_CALL } from './queryPlan';
+import {
+  MAX_QUERIES_PER_CALL,
+  planOfficialDocsVariant,
+  queryKey,
+} from './queryPlan';
 import { chunkDocument, chunkText } from '@/lib/utils/chunkDocument';
 import {
   Evidence,
@@ -40,6 +44,7 @@ import {
   applySourcePriors,
   PRIOR_NEUTRAL,
   SourcePriorContext,
+  vendorDomainGuess,
 } from '@/lib/sourcePriors';
 import type { Prefetch, SearxngResponse } from '../../../prefetch';
 
@@ -108,6 +113,8 @@ const pushSubSteps = (
 
 type SearchInput = {
   queries: string[];
+  officialDocsQuery?: string;
+  maxQueries?: number;
   mode: SearchAgentConfig['mode'];
   searchConfig?: SearxngSearchOptions;
   researchBlock: ResearchBlock;
@@ -175,16 +182,26 @@ export const executeSearch = async (input: SearchInput): Promise<Chunk[]> => {
       dropped: input.queries.slice(MAX_QUERIES_PER_CALL - 1),
       reason: 'prefetch counts against the query cap',
     });
+    if (
+      input.officialDocsQuery &&
+      input.queries
+        .slice(MAX_QUERIES_PER_CALL - 1)
+        .includes(input.officialDocsQuery)
+    )
+      trace.event('search.variant', {
+        from: input.officialDocsQuery,
+        skipped: 'cap',
+      });
     input.queries = input.queries.slice(0, MAX_QUERIES_PER_CALL - 1);
   }
 
+  const searching = extraQuery
+    ? [...input.queries, extraQuery.query]
+    : [...input.queries];
   researchBlock.data.subSteps.push({
     id: crypto.randomUUID(),
     type: 'searching',
-    // A merged prefetch is shown as one more query of this search.
-    searching: extraQuery
-      ? [...input.queries, extraQuery.query]
-      : input.queries,
+    searching,
   });
   pushSubSteps(input.session, researchBlock);
 
@@ -197,9 +214,7 @@ export const executeSearch = async (input: SearchInput): Promise<Chunk[]> => {
   const snippets = new Map<string, Evidence>();
   // The results in the pre-M2 shape, for the legacy quality path only.
   const legacyResults: Chunk[] = [];
-  let failedQueries = 0;
-  // Whether the merged prefetch brought results (it is not a planned query).
-  let extraOk = false;
+  let anySearchSucceeded = false;
 
   // Shows this query's results in the UI's search_results step.
   const emitSearchResults = (chunks: Chunk[]) => {
@@ -226,26 +241,14 @@ export const executeSearch = async (input: SearchInput): Promise<Chunk[]> => {
     q: string,
     preset?: Promise<SearxngResponse | null>,
     extra = false,
+    options = input.searchConfig ?? {},
   ) => {
     const reused = preset ? await preset : null;
-    if (extra) {
-      if (!reused) return;
-      extraOk = true;
-    }
-    const res =
-      reused ??
-      (await searchOrNull(
-        q,
-        {
-          ...(input.searchConfig ? input.searchConfig : {}),
-        },
-        trace,
-      ));
+    if (extra && !reused) return;
+    const res = reused ?? (await searchOrNull(q, options, trace));
 
-    if (!res) {
-      failedQueries++;
-      return;
-    }
+    if (!res) return;
+    anySearchSucceeded = true;
 
     const results: SearxngSearchResult[] = Array.isArray(res.results)
       ? res.results.filter((r) => r && typeof r.url === 'string')
@@ -285,28 +288,76 @@ export const executeSearch = async (input: SearchInput): Promise<Chunk[]> => {
     });
 
     emitSearchResults(shown);
+    return results;
   };
 
+  // Start all original queries in parallel. Only the optional variant
+  // waits for its own original query (which can also come from prefetch).
   await Promise.all([
-    ...input.queries.map((q, i) =>
-      search(
+    ...input.queries.map(async (q, i) => {
+      const results = await search(
         q,
         prefetched?.mode === 'replace' && prefetched.index === i
           ? prefetched.result
           : undefined,
-      ),
-    ),
+      );
+      if (
+        q !== input.officialDocsQuery ||
+        !input.sourceContext?.entities.length ||
+        getSourcePriorWeight() <= 0
+      )
+        return;
+
+      // The original failed (null response): a variant would only add a
+      // second serial call to a search backend that is already failing.
+      if (results === undefined) {
+        trace.event('search.variant', { from: q, skipped: 'original_failed' });
+        return;
+      }
+
+      const variant = planOfficialDocsVariant(
+        q,
+        vendorDomainGuess(input.sourceContext.entities),
+        searching,
+        input.maxQueries ?? MAX_QUERIES_PER_CALL,
+        results,
+      );
+      if (!('query' in variant)) {
+        trace.event('search.variant', variant);
+        return;
+      }
+      // Either form of the variant (plain or site:) from an earlier round.
+      const variantKeys = [
+        `${q} ${variant.domain}`,
+        `${q} site:${variant.domain}`,
+      ].map(queryKey);
+      const alreadyRun = researchBlock.data.subSteps.some(
+        (step) =>
+          step.type === 'searching' &&
+          step.searching.some((previous) =>
+            variantKeys.includes(queryKey(previous)),
+          ),
+      );
+      if (alreadyRun) {
+        trace.event('search.variant', {
+          from: q,
+          domain: variant.domain,
+          skipped: 'already_named',
+        });
+        return;
+      }
+      searching.push(variant.query);
+      pushSubSteps(input.session, researchBlock);
+      trace.event('search.variant', variant);
+      await search(variant.query, undefined, false, {
+        ...input.searchConfig,
+        ...(variant.engines && { engines: variant.engines }),
+      });
+    }),
     ...(extraQuery ? [search(extraQuery.query, extraQuery.result, true)] : []),
   ]);
 
-  // Every query failed: nothing to rank or read.
-  if (
-    input.queries.length > 0 &&
-    failedQueries === input.queries.length &&
-    !extraOk
-  ) {
-    return [];
-  }
+  if (input.queries.length > 0 && !anySearchSucceeded) return [];
 
   /* ---- 4. Legacy quality path ---- */
 

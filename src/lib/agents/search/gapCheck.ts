@@ -79,6 +79,8 @@ export const pickGapQueries = (
 // researcher passes executeSearch bound to its session and research block.
 export type GapSearch = (args: {
   queries: string[];
+  officialDocsQuery?: string;
+  maxQueries: number;
   searchConfig?: SearxngSearchOptions;
 }) => Promise<Chunk[]>;
 
@@ -184,20 +186,37 @@ export const runGapCheck = async (args: {
     },
   ]);
 
-  const queries = pickGapQueries(gaps, args.alreadyRun);
+  let queries = pickGapQueries(gaps, args.alreadyRun);
   let newResults: Chunk[] = [];
 
   if (queries.length > 0) {
     const timeRange = timeRangeFor(
       args.classification.classification.freshness,
     );
+    const officialDocsQuery = gaps
+      .find(
+        (gap) =>
+          gap.purpose === 'official_docs' && queries.includes(gap.query.trim()),
+      )
+      ?.query.trim();
+    const before = args.researchBlock.data.subSteps.length;
     try {
       newResults = await args.search({
         queries,
+        officialDocsQuery,
+        maxQueries: MAX_GAP_QUERIES,
         searchConfig: timeRange ? { time_range: timeRange } : undefined,
       });
     } catch (err) {
       trace.error('gap search', err);
+    } finally {
+      // Keep the dispatched variant in the next round's query history, even
+      // when the search failed after dispatching it. Copy: the step's array
+      // belongs to the research block.
+      const searchStep = args.researchBlock.data.subSteps
+        .slice(before)
+        .find((s) => s.type === 'searching');
+      if (searchStep?.type === 'searching') queries = [...searchStep.searching];
     }
   }
 
