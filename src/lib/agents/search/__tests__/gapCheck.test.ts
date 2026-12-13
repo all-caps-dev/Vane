@@ -116,6 +116,8 @@ describe('runGapCheck', () => {
     expect(search).toHaveBeenCalledTimes(1);
     expect(search.mock.calls[0][0]).toEqual({
       queries: ['Proxmox VE 12 release notes', 'Proxmox VE 12 announcement'],
+      officialDocsQuery: 'Proxmox VE 12 release notes',
+      maxQueries: 2,
       // freshness 'current' narrows to the last month
       searchConfig: { time_range: 'month' },
     });

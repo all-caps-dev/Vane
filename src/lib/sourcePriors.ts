@@ -250,7 +250,7 @@ export const applySourcePriors = (
   A guess at the vendor's domain for the official_docs query variant: the
   standards body for a standard name (WCAG -> w3.org), otherwise the first
   distinctive entity word + ".com" (Proxmox VE 9 -> proxmox.com). Only a
-  guess, so it is added to a query as a plain word, never as site:.
+  guess, so the original unrestricted query always runs as well.
   Returns undefined when no entity has a usable word.
 */
 export const vendorDomainGuess = (entities: string[]): string | undefined => {
@@ -261,8 +261,8 @@ export const vendorDomainGuess = (entities: string[]): string | undefined => {
       .filter(Boolean);
     for (let i = 0; i < words.length; i++) {
       const pair = words[i] + (words[i + 1] ?? '');
-      if (STANDARD_BODIES[words[i]]) return STANDARD_BODIES[words[i]];
-      if (STANDARD_BODIES[pair]) return STANDARD_BODIES[pair];
+      if (Object.hasOwn(STANDARD_BODIES, words[i])) return STANDARD_BODIES[words[i]];
+      if (Object.hasOwn(STANDARD_BODIES, pair)) return STANDARD_BODIES[pair];
     }
   }
   for (const entity of entities) {

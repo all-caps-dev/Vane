@@ -1,21 +1,29 @@
 // TypeScript: unit tests for purpose-tagged web_search queries (M3): schema, cleanup of model output, time range.
 import { describe, expect, it, vi } from 'vitest';
 
-// webSearch.ts imports the search pipeline; keep its config and the
-// cross-encoder out of this test.
+// Exercise the web_search action in speed mode with offline engine results.
+const { searchSearxng } = vi.hoisted(() => ({ searchSearxng: vi.fn() }));
+vi.mock('@/lib/searxng', () => ({ searchSearxng }));
+vi.mock('@/lib/scraper', () => ({ default: {}, MIN_TEXT_CHARS: 400 }));
+vi.mock('@/lib/utils/splitText', () => ({ splitText: vi.fn() }));
+vi.mock('@/lib/utils/chunkDocument', () => ({
+  chunkDocument: vi.fn(),
+  chunkText: vi.fn(),
+}));
 vi.mock('@/lib/config/serverRegistry', () => ({
   getRerankerKind: () => 'embedding',
   getRerankerModel: () => 'test/model',
   getBalancedReadsPages: () => true,
-  getEvidenceBudget: () => 16,
+  getEvidenceBudget: () => 1,
   getSourcePriorWeight: () => 0.5,
 }));
 vi.mock('@huggingface/transformers', () => {
   throw new Error('transformers must not load in queryPlan tests');
 });
 
+import { Tracer } from '@/lib/trace';
 import {
-  addOfficialDocsVariant,
+  planOfficialDocsVariant,
   normalizePlannedQueries,
   queryTexts,
   timeRangeFor,
@@ -117,47 +125,172 @@ describe('timeRangeFor', () => {
   });
 });
 
-describe('addOfficialDocsVariant', () => {
-  const docs = {
-    query: 'Proxmox VE 9 release notes',
-    purpose: 'official_docs' as const,
+describe('official_docs engine routing', () => {
+  const query = 'WCAG conformance criteria';
+  const domain = 'w3.org';
+  const row = {
+    title: 'Recommendation',
+    url: 'https://www.w3.org/TR/WCAG22/',
+    content: 'Conformance criteria',
   };
-  const primary = { query: 'Proxmox VE 9 Debian', purpose: 'primary' as const };
+  const execute = (
+    queries: { query: string; purpose: 'official_docs' | 'primary' }[] = [
+      { query, purpose: 'official_docs' },
+    ],
+  ) => {
+    const block = { id: 'r', type: 'research', data: { subSteps: [] } };
+    return webSearchAction.execute({ type: 'web_search', queries }, {
+      mode: 'speed',
+      researchBlockId: 'r',
+      question: query,
+      classification: {
+        classification: {
+          entities: ['WCAG'],
+          intent: 'fact',
+          freshness: 'current',
+        },
+      },
+      session: {
+        getBlock: () => block,
+        updateBlock: vi.fn(),
+        trace: new Tracer('off'),
+      },
+      embedding: {
+        embedText: async (texts: string[]) => texts.map(() => [1, 0]),
+      },
+    } as any);
+  };
 
-  it('adds the domain as a plain word, never site:', () => {
-    const { queries, variant } = addOfficialDocsVariant(
-      [primary, docs],
-      'proxmox.com',
-    );
-    expect(queries).toHaveLength(3);
-    expect(queries[2]).toEqual({
-      query: 'Proxmox VE 9 release notes proxmox.com',
-      purpose: 'official_docs',
-    });
-    expect(queries[2].query).not.toContain('site:');
-    expect(variant).toMatchObject({ from: docs.query, domain: 'proxmox.com' });
-  });
-
-  it('keeps the per-call cap and never drops a planned query', () => {
-    const planned = [primary, docs, { query: 'x', purpose: 'issues' as const }];
-    const { queries, variant } = addOfficialDocsVariant(planned, 'proxmox.com');
-    expect(queries).toBe(planned);
-    expect(variant?.skipped).toBe('cap');
-  });
-
-  it('skips without an official_docs query, a domain, or when named', () => {
-    expect(addOfficialDocsVariant([primary], 'proxmox.com').variant).toBe(
-      undefined,
-    );
-    expect(addOfficialDocsVariant([docs], undefined).variant?.skipped).toBe(
-      'no_domain',
-    );
-    const named = {
-      query: 'release notes proxmox.com',
-      purpose: 'official_docs' as const,
-    };
+  it.each([
+    {
+      results: [
+        { ...row, engines: ['brave', 'wikipedia', 'google'] },
+        { ...row, engine: 'brave' },
+      ],
+      text: `${query} site:${domain}`,
+      engines: ['brave', 'google'],
+    },
+    {
+      results: [
+        { ...row, engine: 'duckduckgo' },
+        { ...row, engine: 'bing' },
+      ],
+      text: `${query} site:${domain}`,
+      engines: ['duckduckgo', 'bing'],
+    },
+    {
+      results: [{ ...row, engine: 'google scholar' }],
+      text: `${query} ${domain}`,
+      engines: undefined,
+    },
+    { results: [row], text: `${query} ${domain}`, engines: undefined },
+  ])('routes the variant for $results', async ({ results, text, engines }) => {
+    searchSearxng
+      .mockReset()
+      .mockResolvedValueOnce({ results })
+      .mockResolvedValueOnce({ results: [] });
+    const response = await execute();
+    const opts = { time_range: 'month' };
     expect(
-      addOfficialDocsVariant([named], 'proxmox.com').variant?.skipped,
+      searchSearxng.mock.calls.map(([q, options]) => [q, options]),
+    ).toEqual([
+      [query, opts],
+      [text, engines ? { ...opts, engines } : opts],
+    ]);
+    expect(response).toMatchObject({
+      results: [{ metadata: { url: row.url } }],
+    });
+  });
+
+  it('selects the first-party variant result over an equally relevant blog with one slot', async () => {
+    searchSearxng
+      .mockReset()
+      .mockResolvedValueOnce({
+        results: [
+          {
+            ...row,
+            title: 'Blog',
+            content: 'Commentary on the criteria',
+            url: 'https://blog.example/notes',
+            engine: 'bing',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ results: [row] });
+    expect(await execute()).toMatchObject({
+      results: [{ metadata: { url: row.url } }],
+    });
+  });
+
+  it('sends only the original query for other purposes', async () => {
+    searchSearxng.mockReset().mockResolvedValue({ results: [row] });
+    await execute([{ query, purpose: 'primary' }]);
+    expect(searchSearxng.mock.calls.map(([q]) => q)).toEqual([query]);
+  });
+
+  it('keeps the active plan when all three slots are occupied', async () => {
+    searchSearxng
+      .mockReset()
+      .mockResolvedValue({ results: [{ ...row, engine: 'brave' }] });
+    await execute([
+      { query, purpose: 'official_docs' },
+      { query: 'reviews', purpose: 'primary' },
+      { query: 'cases', purpose: 'primary' },
+    ]);
+    expect(searchSearxng.mock.calls.map(([q]) => q)).toEqual([
+      query,
+      'reviews',
+      'cases',
+    ]);
+  });
+
+  it('preserves an existing site or engine filter', () => {
+    for (const scope of ['SITE:example.org', '-site:example.org', '!wiki']) {
+      const scoped = `${scope} ${query}`;
+      expect(
+        planOfficialDocsVariant(scoped, domain, [scoped], 3, []).skipped,
+      ).toBe('already_scoped');
+    }
+  });
+
+  it('avoids a duplicate variant already in the plan', () => {
+    for (const suffix of ['W3.ORG', 'SITE:w3.org']) {
+      const planned = [query, `${query}  ${suffix}`];
+      expect(
+        planOfficialDocsVariant(query, domain, planned, 3, []).skipped,
+      ).toBe('already_named');
+    }
+  });
+});
+
+describe('official_docs query budget', () => {
+  it('respects the two-query gap cap and the three-query web cap', () => {
+    for (const cap of [2, 3]) {
+      const planned = ['project docs', 'issues', 'examples'].slice(0, cap);
+      expect(
+        planOfficialDocsVariant(planned[0], 'project.org', planned, cap, [])
+          .skipped,
+      ).toBe('cap');
+    }
+  });
+  it('skips when no domain can be inferred or the query already names it', () => {
+    expect(
+      planOfficialDocsVariant(
+        'project docs',
+        undefined,
+        ['project docs'],
+        3,
+        [],
+      ).skipped,
+    ).toBe('no_domain');
+    expect(
+      planOfficialDocsVariant(
+        'project.org docs',
+        'project.org',
+        ['project.org docs'],
+        3,
+        [],
+      ).skipped,
     ).toBe('already_named');
   });
 });
