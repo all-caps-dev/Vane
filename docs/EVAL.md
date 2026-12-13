@@ -246,7 +246,7 @@ The evidence budget default also moved from 16 to 12. 16 was the first guess in 
 New trace fields:
 
 - `rerank.prior` event, one per rerank when the prior ran: `stage`, `weight`, `boosted` (items above neutral), `penalised` (below neutral), `moved` (items whose position changed).
-- `search.variant` event, one per `web_search` call with an `official_docs` query: `from`, and either the dispatched `query` and `domain` (plus `engines` for a site filter), or `skipped` (`no_domain`, `cap`, `already_named` or `already_scoped`). A prefetch that fills the last slot produces `cap`.
+- `search.variant` event, one per `web_search` call with an `official_docs` query: `from`, and either the dispatched `query` and `domain` (plus `engines` for a site filter), or `skipped` (`no_domain`, `cap`, `already_named`, `already_scoped`, or `original_failed` when the original query's search failed, so no variant is sent). A prefetch that fills the last slot produces `cap`.
 - `evidence` event items carry `prior` when one was applied.
 
 ## Search while classifying (Fleet #346 item 1)

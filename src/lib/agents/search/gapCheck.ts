@@ -207,13 +207,16 @@ export const runGapCheck = async (args: {
         maxQueries: MAX_GAP_QUERIES,
         searchConfig: timeRange ? { time_range: timeRange } : undefined,
       });
-      // Keep the dispatched variant in the next round's query history.
+    } catch (err) {
+      trace.error('gap search', err);
+    } finally {
+      // Keep the dispatched variant in the next round's query history, even
+      // when the search failed after dispatching it. Copy: the step's array
+      // belongs to the research block.
       const searchStep = args.researchBlock.data.subSteps
         .slice(before)
         .find((s) => s.type === 'searching');
-      if (searchStep?.type === 'searching') queries = searchStep.searching;
-    } catch (err) {
-      trace.error('gap search', err);
+      if (searchStep?.type === 'searching') queries = [...searchStep.searching];
     }
   }
 

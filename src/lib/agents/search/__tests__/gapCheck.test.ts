@@ -130,6 +130,39 @@ describe('runGapCheck', () => {
     if (step.type === 'gap_check') expect(step.gaps).toHaveLength(4);
   });
 
+  it('keeps a dispatched variant in queriesRun when the search fails afterwards', async () => {
+    const { promise, search, researchBlock } = setup({
+      covered: false,
+      gaps: [
+        {
+          what: 'release notes',
+          query: 'Proxmox VE 12 release notes',
+          purpose: 'official_docs',
+        },
+      ],
+      conflicts: [],
+    });
+    search.mockImplementationOnce(async ({ queries }) => {
+      researchBlock.data.subSteps.push({
+        id: 's',
+        type: 'searching',
+        searching: [...queries, 'Proxmox VE 12 release notes proxmox.com'],
+      });
+      throw new Error('rerank failed');
+    });
+    const out = await promise;
+    expect(out.queriesRun).toEqual([
+      'Proxmox VE 12 release notes',
+      'Proxmox VE 12 release notes proxmox.com',
+    ]);
+    const step = researchBlock.data.subSteps.find(
+      (s) => s.type === 'searching',
+    );
+    // A copy, not the research block's own array.
+    if (step?.type === 'searching')
+      expect(out.queriesRun).not.toBe(step.searching);
+  });
+
   it('over time: skipped without calling the LLM', async () => {
     const { promise, llm, search, researchBlock, eventSpy } = setup(
       { covered: false, gaps: [], conflicts: [] },

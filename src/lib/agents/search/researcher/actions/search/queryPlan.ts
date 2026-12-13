@@ -111,7 +111,12 @@ export type QueryVariant =
   | {
       from: string;
       domain?: string;
-      skipped: 'no_domain' | 'cap' | 'already_named' | 'already_scoped';
+      skipped:
+        | 'no_domain'
+        | 'cap'
+        | 'already_named'
+        | 'already_scoped'
+        | 'original_failed';
     };
 
 // SearXNG passes site: to the underlying engine. Target only engines known
@@ -126,7 +131,10 @@ export const planOfficialDocsVariant = (
   results: SearxngSearchResult[],
 ): QueryVariant => {
   if (!domain) return { from, skipped: 'no_domain' };
-  if (/(?:^|\s)(?:-?site:|!\S)/i.test(from))
+  // A site: operator anywhere (also +site: or inside parentheses), or a
+  // SearXNG bang / engine selector, which SearXNG only reads at the start of
+  // the query (so "CSS !important" is not scoped).
+  if (/(?:^|[\s(])[-+]?site:/i.test(from) || /^\s*!\S/.test(from))
     return { from, domain, skipped: 'already_scoped' };
   if (from.toLowerCase().includes(domain.toLowerCase()))
     return { from, domain, skipped: 'already_named' };
@@ -140,9 +148,11 @@ export const planOfficialDocsVariant = (
 
   const engines = new Set<string>();
   for (const result of results) {
-    const names = Array.isArray(result.engines)
-      ? result.engines
-      : [result.engine];
+    // Read both fields: an empty engines array must not hide engine.
+    const names = [
+      ...(Array.isArray(result.engines) ? result.engines : []),
+      result.engine,
+    ];
     for (const name of names) {
       if (name && SITE_ENGINES.has(name)) engines.add(name);
     }

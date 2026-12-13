@@ -182,6 +182,16 @@ export const executeSearch = async (input: SearchInput): Promise<Chunk[]> => {
       dropped: input.queries.slice(MAX_QUERIES_PER_CALL - 1),
       reason: 'prefetch counts against the query cap',
     });
+    if (
+      input.officialDocsQuery &&
+      input.queries
+        .slice(MAX_QUERIES_PER_CALL - 1)
+        .includes(input.officialDocsQuery)
+    )
+      trace.event('search.variant', {
+        from: input.officialDocsQuery,
+        skipped: 'cap',
+      });
     input.queries = input.queries.slice(0, MAX_QUERIES_PER_CALL - 1);
   }
 
@@ -298,22 +308,34 @@ export const executeSearch = async (input: SearchInput): Promise<Chunk[]> => {
       )
         return;
 
+      // The original failed (null response): a variant would only add a
+      // second serial call to a search backend that is already failing.
+      if (results === undefined) {
+        trace.event('search.variant', { from: q, skipped: 'original_failed' });
+        return;
+      }
+
       const variant = planOfficialDocsVariant(
         q,
         vendorDomainGuess(input.sourceContext.entities),
         searching,
         input.maxQueries ?? MAX_QUERIES_PER_CALL,
-        results ?? [],
+        results,
       );
       if (!('query' in variant)) {
         trace.event('search.variant', variant);
         return;
       }
+      // Either form of the variant (plain or site:) from an earlier round.
+      const variantKeys = [
+        `${q} ${variant.domain}`,
+        `${q} site:${variant.domain}`,
+      ].map(queryKey);
       const alreadyRun = researchBlock.data.subSteps.some(
         (step) =>
           step.type === 'searching' &&
-          step.searching.some(
-            (previous) => queryKey(previous) === queryKey(variant.query),
+          step.searching.some((previous) =>
+            variantKeys.includes(queryKey(previous)),
           ),
       );
       if (alreadyRun) {

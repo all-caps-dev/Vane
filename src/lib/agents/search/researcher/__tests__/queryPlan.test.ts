@@ -137,8 +137,17 @@ describe('official_docs engine routing', () => {
     queries: { query: string; purpose: 'official_docs' | 'primary' }[] = [
       { query, purpose: 'official_docs' },
     ],
+    earlierRound: string[] = [],
   ) => {
-    const block = { id: 'r', type: 'research', data: { subSteps: [] } };
+    const block = {
+      id: 'r',
+      type: 'research',
+      data: {
+        subSteps: earlierRound.length
+          ? [{ id: 'earlier', type: 'searching', searching: earlierRound }]
+          : [],
+      },
+    };
     return webSearchAction.execute({ type: 'web_search', queries }, {
       mode: 'speed',
       researchBlockId: 'r',
@@ -251,6 +260,43 @@ describe('official_docs engine routing', () => {
         planOfficialDocsVariant(scoped, domain, [scoped], 3, []).skipped,
       ).toBe('already_scoped');
     }
+  });
+
+  it('treats site: in parentheses or with + as scoped, but not a mid-query !term', () => {
+    for (const scoped of [
+      `(site:mozilla.org OR site:whatwg.org) ${query}`,
+      `${query} +site:example.org`,
+    ]) {
+      expect(
+        planOfficialDocsVariant(scoped, domain, [scoped], 3, []).skipped,
+      ).toBe('already_scoped');
+    }
+    const bangLike = 'CSS !important specificity';
+    expect(
+      planOfficialDocsVariant(bangLike, domain, [bangLike], 3, []),
+    ).toMatchObject({ query: `${bangLike} ${domain}` });
+  });
+
+  it('reads engine when engines is an empty array', () => {
+    expect(
+      planOfficialDocsVariant(query, domain, [query], 3, [
+        { ...row, engine: 'brave', engines: [] } as any,
+      ]),
+    ).toMatchObject({ query: `${query} site:${domain}`, engines: ['brave'] });
+  });
+
+  it('sends no variant when the original search failed', async () => {
+    searchSearxng.mockReset().mockRejectedValue(new Error('searxng down'));
+    await execute();
+    expect(searchSearxng.mock.calls.map(([q]) => q)).toEqual([query]);
+  });
+
+  it('skips a variant an earlier round ran in the other form', async () => {
+    searchSearxng
+      .mockReset()
+      .mockResolvedValue({ results: [{ ...row, engine: 'google' }] });
+    await execute(undefined, [`${query} ${domain}`]);
+    expect(searchSearxng.mock.calls.map(([q]) => q)).toEqual([query]);
   });
 
   it('avoids a duplicate variant already in the plan', () => {
